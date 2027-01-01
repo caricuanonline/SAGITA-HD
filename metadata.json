@@ -1,0 +1,6 @@
+{
+  "name": "SAGITA",
+  "description": "Smart Application for Guiding Intake Therapy Adherence — Aplikasi klinis pemantauan pembatasan cairan hemodialisis berbasis 2 lantai dan RBAC multi-peran.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

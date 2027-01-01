@@ -1,0 +1,746 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Primitive Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidUidList(arr, maxLen) {
+      return arr is list &&
+             arr.size() >= 1 &&
+             arr.size() <= maxLen &&
+             arr[0] is string &&
+             arr[0].size() >= 1 &&
+             arr[0].size() <= 128;
+    }
+
+    function isValidOptionalUidList(arr, maxLen) {
+      return arr is list &&
+             arr.size() <= maxLen &&
+             (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 128));
+    }
+
+    // Bootstrapped Super Admin (verified email check — never vulnerable to email spoofing)
+    function isBootstrapSuperAdmin() {
+      return isSignedIn() &&
+             ('email_verified' in request.auth.token) &&
+             request.auth.token.email_verified == true &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email == 'eric.rahman80@gmail.com';
+    }
+
+    // Database-backed RBAC helpers (ONLY used on get/create/update/delete, NEVER inside allow list)
+    function hasUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function callerRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function callerFloor() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.floor;
+    }
+
+    function callerTeam() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.team;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin() || (isSignedIn() && hasUserDoc() && callerRole() == 'SUPER_ADMIN');
+    }
+
+    function isKaruOrAdmin() {
+      return isSuperAdmin() || (isSignedIn() && hasUserDoc() && callerRole() == 'KARU');
+    }
+
+    function isClinicalStaff() {
+      return isSuperAdmin() || (isSignedIn() && hasUserDoc() && callerRole() in ['KARU', 'PP', 'PA', 'DOKTER', 'FARMASI']);
+    }
+
+    function isNursingOrAdmin() {
+      return isSuperAdmin() || (isSignedIn() && hasUserDoc() && callerRole() in ['KARU', 'PP', 'PA']);
+    }
+
+    function isBbkValidator() {
+      return isSuperAdmin() || (isSignedIn() && hasUserDoc() && callerRole() in ['KARU', 'PP', 'DOKTER']);
+    }
+
+    function isOrderAuthor() {
+      return isSuperAdmin() || (isSignedIn() && hasUserDoc() && callerRole() in ['DOKTER', 'KARU', 'PP']);
+    }
+
+    function isPharmacyOrDoctorOrAdmin() {
+      return isSuperAdmin() || (isSignedIn() && hasUserDoc() && callerRole() in ['FARMASI', 'DOKTER', 'KARU']);
+    }
+
+    function patientExists(patientUid) {
+      return isValidId(patientUid) && exists(/databases/$(database)/documents/patients/$(patientUid));
+    }
+
+    function isOnPatientCareTeam(patientUid) {
+      return request.auth.uid in get(/databases/$(database)/documents/patients/$(patientUid)).data.care_team_uids;
+    }
+
+    function isValidRole(role) {
+      return role in ['SUPER_ADMIN', 'KARU', 'PP', 'PA', 'DOKTER', 'FARMASI', 'PASIEN'];
+    }
+
+    function isValidFloor(floor) {
+      return floor in ['FLOOR_1', 'FLOOR_2'];
+    }
+
+    function isValidUserFloor(floor) {
+      return floor in ['FLOOR_1', 'FLOOR_2', 'ALL'];
+    }
+
+    function isValidTeam(team) {
+      return team in ['TIM_A', 'TIM_B', 'TIM_C', 'TIM_D'];
+    }
+
+    function isValidUserTeam(team) {
+      return team in ['TIM_A', 'TIM_B', 'TIM_C', 'TIM_D', 'NONE'];
+    }
+
+    function isValidFloorTeamTopology(floor, team) {
+      return (floor == 'FLOOR_1' && team in ['TIM_A', 'TIM_B']) ||
+             (floor == 'FLOOR_2' && team in ['TIM_C', 'TIM_D']);
+    }
+
+    function isValidScheduleType(st) {
+      return st in ['REGULER_2X', 'REGULER_1X', 'NON_REGULER'];
+    }
+
+    function isValidDayPair(dp) {
+      return dp in ['MON_THU', 'TUE_FRI', 'WED_SAT', 'MON_ONLY', 'TUE_ONLY', 'WED_ONLY', 'THU_ONLY', 'FRI_ONLY', 'SAT_ONLY', 'ON_CALL'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Helpers (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+               'uid', 'email', 'display_name', 'role', 'floor', 'team',
+               'active', 'manager_uids', 'created_at', 'updated_at'
+             ]) &&
+             data.keys().hasOnly([
+               'uid', 'email', 'display_name', 'role', 'floor', 'team',
+               'active', 'manager_uids', 'legacy_pj_flag', 'nip_or_mrn',
+               'created_by_uid', 'created_at', 'updated_at'
+             ]) &&
+             data.uid == uid &&
+             isValidId(data.uid) &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+             data.display_name is string && data.display_name.size() >= 1 && data.display_name.size() <= 120 &&
+             isValidRole(data.role) &&
+             isValidUserFloor(data.floor) &&
+             isValidUserTeam(data.team) &&
+             data.active is bool &&
+             isValidOptionalUidList(data.manager_uids, 10) &&
+             (!('legacy_pj_flag' in data) || data.legacy_pj_flag == null || data.legacy_pj_flag is bool) &&
+             (!('nip_or_mrn' in data) || data.nip_or_mrn == null || (data.nip_or_mrn is string && data.nip_or_mrn.size() <= 64)) &&
+             (!('created_by_uid' in data) || data.created_by_uid == null || isValidId(data.created_by_uid)) &&
+             isValidTimestamp(data.created_at) &&
+             isValidTimestamp(data.updated_at);
+    }
+
+    function isValidPatientRecord(data, patientUid) {
+      return data.keys().hasAll([
+               'patient_uid', 'mrn', 'full_name', 'floor', 'team',
+               'schedule_type', 'day_pair', 'bbk_kg', 'idwg_max_percent',
+               'residual_urine_ml', 'clinical_adjustment_ml', 'owner_uid',
+               'care_team_uids', 'active', 'created_at', 'updated_at'
+             ]) &&
+             data.keys().hasOnly([
+               'patient_uid', 'mrn', 'full_name', 'floor', 'team',
+               'schedule_type', 'day_pair', 'bbk_kg', 'idwg_max_percent',
+               'residual_urine_ml', 'clinical_adjustment_ml', 'owner_uid',
+               'care_team_uids', 'active', 'linked_user_uid', 'primary_pp_uid',
+               'notes', 'created_at', 'updated_at'
+             ]) &&
+             data.patient_uid == patientUid &&
+             isValidId(data.patient_uid) &&
+             data.mrn is string && data.mrn.size() >= 2 && data.mrn.size() <= 40 &&
+             data.full_name is string && data.full_name.size() >= 2 && data.full_name.size() <= 120 &&
+             isValidFloor(data.floor) &&
+             isValidTeam(data.team) &&
+             isValidFloorTeamTopology(data.floor, data.team) &&
+             isValidScheduleType(data.schedule_type) &&
+             isValidDayPair(data.day_pair) &&
+             data.bbk_kg is number && data.bbk_kg >= 15 && data.bbk_kg <= 250 &&
+             data.idwg_max_percent is number && data.idwg_max_percent >= 0.01 && data.idwg_max_percent <= 0.10 &&
+             data.residual_urine_ml is int && data.residual_urine_ml >= 0 && data.residual_urine_ml <= 5000 &&
+             data.clinical_adjustment_ml is int && data.clinical_adjustment_ml >= -1000 && data.clinical_adjustment_ml <= 2000 &&
+             isValidId(data.owner_uid) &&
+             isValidUidList(data.care_team_uids, 25) &&
+             data.active is bool &&
+             (!('linked_user_uid' in data) || data.linked_user_uid == null || (data.linked_user_uid is string && data.linked_user_uid.size() <= 128)) &&
+             (!('primary_pp_uid' in data) || data.primary_pp_uid == null || (data.primary_pp_uid is string && data.primary_pp_uid.size() <= 128)) &&
+             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500)) &&
+             isValidTimestamp(data.created_at) &&
+             isValidTimestamp(data.updated_at);
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+               'patient_uid', 'schedule_type', 'day_pair', 'floor', 'team',
+               'shift_label', 'status', 'idempotency_key', 'created_by_uid',
+               'care_team_uids', 'created_at', 'updated_at'
+             ]) &&
+             data.keys().hasOnly([
+               'patient_uid', 'schedule_type', 'day_pair', 'floor', 'team',
+               'shift_label', 'status', 'idempotency_key', 'created_by_uid',
+               'care_team_uids', 'karu_call_note', 'scheduled_date_wib',
+               'created_at', 'updated_at'
+             ]) &&
+             isValidId(data.patient_uid) &&
+             isValidScheduleType(data.schedule_type) &&
+             isValidDayPair(data.day_pair) &&
+             isValidFloor(data.floor) &&
+             isValidTeam(data.team) &&
+             isValidFloorTeamTopology(data.floor, data.team) &&
+             data.shift_label is string && data.shift_label.size() >= 1 && data.shift_label.size() <= 40 &&
+             data.status in ['ACTIVE', 'CALLED_BY_KARU', 'COMPLETED', 'CANCELLED'] &&
+             data.idempotency_key is string && data.idempotency_key.size() >= 8 && data.idempotency_key.size() <= 128 &&
+             isValidId(data.created_by_uid) &&
+             isValidUidList(data.care_team_uids, 25) &&
+             (!('karu_call_note' in data) || data.karu_call_note == null || (data.karu_call_note is string && data.karu_call_note.size() <= 300)) &&
+             (!('scheduled_date_wib' in data) || data.scheduled_date_wib == null || (data.scheduled_date_wib is string && data.scheduled_date_wib.size() <= 32)) &&
+             isValidTimestamp(data.created_at) &&
+             isValidTimestamp(data.updated_at);
+    }
+
+    function isValidFluidLog(data) {
+      return data.keys().hasAll([
+               'patient_uid', 'volume_ml', 'intake_type', 'log_date_wib',
+               'recorded_at_wib', 'idempotency_key', 'created_by_uid',
+               'created_by_role', 'care_team_uids', 'created_at', 'updated_at'
+             ]) &&
+             data.keys().hasOnly([
+               'patient_uid', 'volume_ml', 'intake_type', 'log_date_wib',
+               'recorded_at_wib', 'idempotency_key', 'created_by_uid',
+               'created_by_role', 'care_team_uids', 'note', 'verified_by_uid',
+               'created_at', 'updated_at'
+             ]) &&
+             isValidId(data.patient_uid) &&
+             data.volume_ml is int && data.volume_ml >= 1 && data.volume_ml <= 3000 &&
+             data.intake_type in ['WATER', 'SOUP', 'TEA_COFFEE', 'FRUIT_JUICE', 'IV_MED', 'OTHER'] &&
+             data.log_date_wib is string && data.log_date_wib.size() == 10 &&
+             data.recorded_at_wib is string && data.recorded_at_wib.size() >= 5 && data.recorded_at_wib.size() <= 40 &&
+             data.idempotency_key is string && data.idempotency_key.size() >= 8 && data.idempotency_key.size() <= 128 &&
+             isValidId(data.created_by_uid) &&
+             isValidRole(data.created_by_role) &&
+             isValidUidList(data.care_team_uids, 25) &&
+             (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 240)) &&
+             (!('verified_by_uid' in data) || data.verified_by_uid == null || (data.verified_by_uid is string && data.verified_by_uid.size() <= 128)) &&
+             isValidTimestamp(data.created_at) &&
+             isValidTimestamp(data.updated_at);
+    }
+
+    function isValidBbkValidation(data) {
+      return data.keys().hasAll([
+               'patient_uid', 'proposed_bbk_kg', 'pre_hd_weight_kg',
+               'post_hd_weight_kg', 'status', 'recorded_at_wib',
+               'idempotency_key', 'created_by_uid', 'care_team_uids',
+               'created_at', 'updated_at'
+             ]) &&
+             data.keys().hasOnly([
+               'patient_uid', 'proposed_bbk_kg', 'pre_hd_weight_kg',
+               'post_hd_weight_kg', 'status', 'recorded_at_wib',
+               'idempotency_key', 'created_by_uid', 'care_team_uids',
+               'validated_by_uid', 'validated_by_role', 'clinical_note',
+               'created_at', 'updated_at'
+             ]) &&
+             isValidId(data.patient_uid) &&
+             data.proposed_bbk_kg is number && data.proposed_bbk_kg >= 15 && data.proposed_bbk_kg <= 250 &&
+             data.pre_hd_weight_kg is number && data.pre_hd_weight_kg >= 15 && data.pre_hd_weight_kg <= 260 &&
+             data.post_hd_weight_kg is number && data.post_hd_weight_kg >= 15 && data.post_hd_weight_kg <= 260 &&
+             data.status in ['PENDING', 'VALIDATED', 'REJECTED'] &&
+             data.recorded_at_wib is string && data.recorded_at_wib.size() >= 5 && data.recorded_at_wib.size() <= 40 &&
+             data.idempotency_key is string && data.idempotency_key.size() >= 8 && data.idempotency_key.size() <= 128 &&
+             isValidId(data.created_by_uid) &&
+             isValidUidList(data.care_team_uids, 25) &&
+             (!('validated_by_uid' in data) || data.validated_by_uid == null || (data.validated_by_uid is string && data.validated_by_uid.size() <= 128)) &&
+             (!('validated_by_role' in data) || data.validated_by_role == null || (data.validated_by_role is string && data.validated_by_role.size() <= 32)) &&
+             (!('clinical_note' in data) || data.clinical_note == null || (data.clinical_note is string && data.clinical_note.size() <= 300)) &&
+             isValidTimestamp(data.created_at) &&
+             isValidTimestamp(data.updated_at);
+    }
+
+    function isValidClinicalOrder(data) {
+      return data.keys().hasAll([
+               'patient_uid', 'category', 'title', 'instruction', 'status',
+               'recorded_at_wib', 'idempotency_key', 'created_by_uid',
+               'created_by_role', 'care_team_uids', 'created_at', 'updated_at'
+             ]) &&
+             data.keys().hasOnly([
+               'patient_uid', 'category', 'title', 'instruction', 'status',
+               'recorded_at_wib', 'idempotency_key', 'created_by_uid',
+               'created_by_role', 'care_team_uids', 'target_idwg_percent',
+               'pharmacy_verified_by_uid', 'pharmacy_note', 'created_at', 'updated_at'
+             ]) &&
+             isValidId(data.patient_uid) &&
+             data.category in ['FLUID_TARGET', 'MEDICATION', 'DIALYSIS_RX', 'NUTRITION'] &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.instruction is string && data.instruction.size() >= 2 && data.instruction.size() <= 600 &&
+             data.status in ['ACTIVE', 'PHARMACY_VERIFIED', 'COMPLETED', 'CANCELLED'] &&
+             data.recorded_at_wib is string && data.recorded_at_wib.size() >= 5 && data.recorded_at_wib.size() <= 40 &&
+             data.idempotency_key is string && data.idempotency_key.size() >= 8 && data.idempotency_key.size() <= 128 &&
+             isValidId(data.created_by_uid) &&
+             data.created_by_role in ['SUPER_ADMIN', 'KARU', 'PP', 'PA', 'DOKTER', 'FARMASI'] &&
+             isValidUidList(data.care_team_uids, 25) &&
+             (!('target_idwg_percent' in data) || data.target_idwg_percent == null || (data.target_idwg_percent is number && data.target_idwg_percent >= 0.01 && data.target_idwg_percent <= 0.10)) &&
+             (!('pharmacy_verified_by_uid' in data) || data.pharmacy_verified_by_uid == null || (data.pharmacy_verified_by_uid is string && data.pharmacy_verified_by_uid.size() <= 128)) &&
+             (!('pharmacy_note' in data) || data.pharmacy_note == null || (data.pharmacy_note is string && data.pharmacy_note.size() <= 300)) &&
+             isValidTimestamp(data.created_at) &&
+             isValidTimestamp(data.updated_at);
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+               'actor_uid', 'actor_role', 'action', 'target_collection',
+               'target_doc_id', 'summary', 'timestamp_wib', 'idempotency_key',
+               'created_at'
+             ]) &&
+             data.keys().hasOnly([
+               'actor_uid', 'actor_role', 'action', 'target_collection',
+               'target_doc_id', 'summary', 'timestamp_wib', 'idempotency_key',
+               'created_at'
+             ]) &&
+             isValidId(data.actor_uid) &&
+             isValidRole(data.actor_role) &&
+             data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+             data.target_collection in ['users', 'patients', 'schedules', 'fluid_logs', 'bbk_validations', 'clinical_orders'] &&
+             isValidId(data.target_doc_id) &&
+             data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 400 &&
+             data.timestamp_wib is string && data.timestamp_wib.size() >= 5 && data.timestamp_wib.size() <= 40 &&
+             data.idempotency_key is string && data.idempotency_key.size() >= 8 && data.idempotency_key.size() <= 128 &&
+             isValidTimestamp(data.created_at);
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Canonical Collection: users ({uid})
+    // -------------------------------------------------------------------------
+    match /users/{uid} {
+      // PII-protected get: owner, SUPER_ADMIN, or KARU
+      allow get: if isSignedIn() && isValidId(uid) && (
+        request.auth.uid == uid ||
+        isSuperAdmin() ||
+        isKaruOrAdmin()
+      );
+
+      // Query-enforced list (ZERO get()/exists() calls)
+      allow list: if isBootstrapSuperAdmin() || (
+        isSignedIn() && (
+          resource.data.uid == request.auth.uid ||
+          request.auth.uid in resource.data.manager_uids
+        )
+      );
+
+      // Self-registration strictly locked to PASIEN unless bootstrapped Super Admin;
+      // SUPER_ADMIN can create any staff or patient account.
+      allow create: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) && (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == uid &&
+            incoming().role == 'PASIEN' &&
+            incoming().floor == 'FLOOR_1' &&
+            incoming().team == 'TIM_A' &&
+            (!('legacy_pj_flag' in incoming()) || incoming().legacy_pj_flag == false)
+          )
+        );
+
+      // Action-based updates: self can edit display_name/nip_or_mrn only; SUPER_ADMIN has full account control.
+      allow update: if isSignedIn() &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().created_at == existing().created_at && (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'display_name', 'email', 'role', 'floor', 'team', 'active',
+              'manager_uids', 'legacy_pj_flag', 'nip_or_mrn', 'updated_at'
+            ])
+          ) || (
+            request.auth.uid == uid &&
+            incoming().role == existing().role &&
+            incoming().floor == existing().floor &&
+            incoming().team == existing().team &&
+            incoming().active == existing().active &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'display_name', 'nip_or_mrn', 'updated_at'
+            ])
+          )
+        );
+
+      // Only SUPER_ADMIN can delete accounts (never self-delete bootstrap)
+      allow delete: if isSignedIn() && isValidId(uid) && isSuperAdmin() && request.auth.uid != uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Canonical Collection: patients ({patient_uid})
+    // -------------------------------------------------------------------------
+    match /patients/{patient_uid} {
+      allow get: if isSignedIn() && isValidId(patient_uid) && (
+        isSuperAdmin() ||
+        request.auth.uid == patient_uid ||
+        existing().owner_uid == request.auth.uid ||
+        existing().linked_user_uid == request.auth.uid ||
+        request.auth.uid in existing().care_team_uids
+      );
+
+      // Query-enforced list (ZERO get()/exists() calls)
+      allow list: if isBootstrapSuperAdmin() || (
+        isSignedIn() && (
+          resource.data.patient_uid == request.auth.uid ||
+          resource.data.owner_uid == request.auth.uid ||
+          request.auth.uid in resource.data.care_team_uids
+        )
+      );
+
+      // SUPER_ADMIN or KARU can create patient records
+      allow create: if isSignedIn() &&
+        isValidId(patient_uid) &&
+        isValidPatientRecord(incoming(), patient_uid) &&
+        (isSuperAdmin() || isKaruOrAdmin());
+
+      // Action-based updates: SUPER_ADMIN / KARU full edit; PP / DOKTER clinical BBK & limit updates
+      allow update: if isSignedIn() &&
+        isValidId(patient_uid) &&
+        isValidPatientRecord(incoming(), patient_uid) &&
+        incoming().patient_uid == existing().patient_uid &&
+        incoming().created_at == existing().created_at && (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'mrn', 'full_name', 'floor', 'team', 'schedule_type', 'day_pair',
+              'bbk_kg', 'idwg_max_percent', 'residual_urine_ml', 'clinical_adjustment_ml',
+              'owner_uid', 'care_team_uids', 'active', 'linked_user_uid',
+              'primary_pp_uid', 'notes', 'updated_at'
+            ])
+          ) || (
+            isKaruOrAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'floor', 'team', 'schedule_type', 'day_pair', 'care_team_uids',
+              'primary_pp_uid', 'notes', 'active', 'updated_at'
+            ])
+          ) || (
+            isBbkValidator() &&
+            request.auth.uid in existing().care_team_uids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'bbk_kg', 'idwg_max_percent', 'residual_urine_ml',
+              'clinical_adjustment_ml', 'notes', 'updated_at'
+            ])
+          )
+        );
+
+      // Destructive delete strictly reserved for SUPER_ADMIN
+      allow delete: if isSignedIn() && isValidId(patient_uid) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Canonical Collection: schedules ({schedule_id})
+    // -------------------------------------------------------------------------
+    match /schedules/{schedule_id} {
+      allow get: if isSignedIn() && isValidId(schedule_id) && (
+        isSuperAdmin() ||
+        existing().patient_uid == request.auth.uid ||
+        existing().created_by_uid == request.auth.uid ||
+        request.auth.uid in existing().care_team_uids
+      );
+
+      allow list: if isBootstrapSuperAdmin() || (
+        isSignedIn() && (
+          resource.data.patient_uid == request.auth.uid ||
+          resource.data.created_by_uid == request.auth.uid ||
+          request.auth.uid in resource.data.care_team_uids
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(schedule_id) &&
+        isValidSchedule(incoming()) &&
+        incoming().created_by_uid == request.auth.uid &&
+        patientExists(incoming().patient_uid) && (
+          isSuperAdmin() ||
+          isKaruOrAdmin() ||
+          (
+            hasUserDoc() &&
+            callerRole() == 'PP' &&
+            callerFloor() == incoming().floor &&
+            isOnPatientCareTeam(incoming().patient_uid) &&
+            incoming().schedule_type != 'NON_REGULER' &&
+            incoming().status != 'CALLED_BY_KARU'
+          )
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(schedule_id) &&
+        isValidSchedule(incoming()) &&
+        incoming().patient_uid == existing().patient_uid &&
+        incoming().created_by_uid == existing().created_by_uid &&
+        incoming().idempotency_key == existing().idempotency_key &&
+        incoming().created_at == existing().created_at && (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'schedule_type', 'day_pair', 'floor', 'team', 'shift_label',
+              'status', 'karu_call_note', 'scheduled_date_wib', 'care_team_uids', 'updated_at'
+            ])
+          ) || (
+            !(existing().status in ['COMPLETED', 'CANCELLED']) &&
+            (isKaruOrAdmin() || (hasUserDoc() && callerRole() == 'PP' && callerFloor() == existing().floor)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'schedule_type', 'day_pair', 'shift_label', 'status',
+              'karu_call_note', 'scheduled_date_wib', 'updated_at'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(schedule_id) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Canonical Collection: fluid_logs ({log_id})
+    // -------------------------------------------------------------------------
+    match /fluid_logs/{log_id} {
+      allow get: if isSignedIn() && isValidId(log_id) && (
+        isSuperAdmin() ||
+        existing().patient_uid == request.auth.uid ||
+        existing().created_by_uid == request.auth.uid ||
+        request.auth.uid in existing().care_team_uids
+      );
+
+      allow list: if isBootstrapSuperAdmin() || (
+        isSignedIn() && (
+          resource.data.patient_uid == request.auth.uid ||
+          resource.data.created_by_uid == request.auth.uid ||
+          request.auth.uid in resource.data.care_team_uids
+        )
+      );
+
+      // Patients can log own fluid intake; KARU/SUPER_ADMIN unit-wide; PP/PA strictly on assigned care team
+      allow create: if isSignedIn() &&
+        isValidId(log_id) &&
+        isValidFluidLog(incoming()) &&
+        incoming().created_by_uid == request.auth.uid &&
+        patientExists(incoming().patient_uid) && (
+          isSuperAdmin() ||
+          isKaruOrAdmin() ||
+          (isNursingOrAdmin() && isOnPatientCareTeam(incoming().patient_uid)) ||
+          incoming().patient_uid == request.auth.uid ||
+          get(/databases/$(database)/documents/patients/$(incoming().patient_uid)).data.linked_user_uid == request.auth.uid
+        );
+
+      // Action-based update: nursing verification or author note/volume correction
+      allow update: if isSignedIn() &&
+        isValidId(log_id) &&
+        isValidFluidLog(incoming()) &&
+        incoming().patient_uid == existing().patient_uid &&
+        incoming().created_by_uid == existing().created_by_uid &&
+        incoming().created_by_role == existing().created_by_role &&
+        incoming().idempotency_key == existing().idempotency_key &&
+        incoming().created_at == existing().created_at && (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'volume_ml', 'intake_type', 'note', 'verified_by_uid', 'care_team_uids', 'updated_at'
+            ])
+          ) || (
+            isNursingOrAdmin() &&
+            request.auth.uid in existing().care_team_uids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'verified_by_uid', 'note', 'updated_at'
+            ])
+          ) || (
+            existing().created_by_uid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'volume_ml', 'intake_type', 'note', 'updated_at'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(log_id) && (isSuperAdmin() || existing().created_by_uid == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Canonical Collection: bbk_validations ({validation_id})
+    // -------------------------------------------------------------------------
+    match /bbk_validations/{validation_id} {
+      allow get: if isSignedIn() && isValidId(validation_id) && (
+        isSuperAdmin() ||
+        existing().patient_uid == request.auth.uid ||
+        existing().created_by_uid == request.auth.uid ||
+        request.auth.uid in existing().care_team_uids
+      );
+
+      allow list: if isBootstrapSuperAdmin() || (
+        isSignedIn() && (
+          resource.data.patient_uid == request.auth.uid ||
+          resource.data.created_by_uid == request.auth.uid ||
+          request.auth.uid in resource.data.care_team_uids
+        )
+      );
+
+      // PA / PP / KARU / DOKTER / SUPER_ADMIN can submit BBK proposals (cross-floor/team staff blocked)
+      allow create: if isSignedIn() &&
+        isValidId(validation_id) &&
+        isValidBbkValidation(incoming()) &&
+        incoming().created_by_uid == request.auth.uid &&
+        patientExists(incoming().patient_uid) && (
+          isSuperAdmin() ||
+          isKaruOrAdmin() ||
+          (hasUserDoc() && callerRole() == 'DOKTER' && incoming().status in ['PENDING', 'VALIDATED']) ||
+          (isBbkValidator() && isOnPatientCareTeam(incoming().patient_uid) && incoming().status in ['PENDING', 'VALIDATED']) ||
+          (isClinicalStaff() && isOnPatientCareTeam(incoming().patient_uid) && incoming().status == 'PENDING')
+        );
+
+      // Terminal state locking: VALIDATED / REJECTED locked except for SUPER_ADMIN override
+      allow update: if isSignedIn() &&
+        isValidId(validation_id) &&
+        isValidBbkValidation(incoming()) &&
+        incoming().patient_uid == existing().patient_uid &&
+        incoming().created_by_uid == existing().created_by_uid &&
+        incoming().idempotency_key == existing().idempotency_key &&
+        incoming().created_at == existing().created_at && (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'proposed_bbk_kg', 'pre_hd_weight_kg', 'post_hd_weight_kg',
+              'status', 'validated_by_uid', 'validated_by_role', 'clinical_note', 'updated_at'
+            ])
+          ) || (
+            existing().status == 'PENDING' &&
+            isBbkValidator() &&
+            request.auth.uid in existing().care_team_uids &&
+            incoming().status in ['VALIDATED', 'REJECTED'] &&
+            incoming().validated_by_uid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'validated_by_uid', 'validated_by_role', 'clinical_note', 'updated_at'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(validation_id) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Canonical Collection: clinical_orders ({order_id})
+    // -------------------------------------------------------------------------
+    match /clinical_orders/{order_id} {
+      allow get: if isSignedIn() && isValidId(order_id) && (
+        isSuperAdmin() ||
+        existing().patient_uid == request.auth.uid ||
+        existing().created_by_uid == request.auth.uid ||
+        request.auth.uid in existing().care_team_uids
+      );
+
+      allow list: if isBootstrapSuperAdmin() || (
+        isSignedIn() && (
+          resource.data.patient_uid == request.auth.uid ||
+          resource.data.created_by_uid == request.auth.uid ||
+          request.auth.uid in resource.data.care_team_uids
+        )
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(order_id) &&
+        isValidClinicalOrder(incoming()) &&
+        incoming().created_by_uid == request.auth.uid &&
+        patientExists(incoming().patient_uid) && (
+          isSuperAdmin() ||
+          isKaruOrAdmin() ||
+          (hasUserDoc() && callerRole() == 'DOKTER') ||
+          (isOrderAuthor() && isOnPatientCareTeam(incoming().patient_uid))
+        );
+
+      // Action-based update with terminal state locking (COMPLETED / CANCELLED locked except SUPER_ADMIN)
+      allow update: if isSignedIn() &&
+        isValidId(order_id) &&
+        isValidClinicalOrder(incoming()) &&
+        incoming().patient_uid == existing().patient_uid &&
+        incoming().created_by_uid == existing().created_by_uid &&
+        incoming().created_by_role == existing().created_by_role &&
+        incoming().idempotency_key == existing().idempotency_key &&
+        incoming().created_at == existing().created_at && (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'category', 'title', 'instruction', 'status', 'target_idwg_percent',
+              'pharmacy_verified_by_uid', 'pharmacy_note', 'care_team_uids', 'updated_at'
+            ])
+          ) || (
+            !(existing().status in ['COMPLETED', 'CANCELLED']) &&
+            isPharmacyOrDoctorOrAdmin() &&
+            request.auth.uid in existing().care_team_uids &&
+            incoming().status == 'PHARMACY_VERIFIED' &&
+            incoming().pharmacy_verified_by_uid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'pharmacy_verified_by_uid', 'pharmacy_note', 'updated_at'
+            ])
+          ) || (
+            !(existing().status in ['COMPLETED', 'CANCELLED']) &&
+            isOrderAuthor() &&
+            request.auth.uid in existing().care_team_uids &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'instruction', 'status', 'target_idwg_percent', 'updated_at'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(order_id) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Canonical Collection: audit_logs ({audit_id}) — STRICTLY IMMUTABLE
+    // -------------------------------------------------------------------------
+    match /audit_logs/{audit_id} {
+      allow get: if isSignedIn() && isValidId(audit_id) && (
+        isSuperAdmin() ||
+        isKaruOrAdmin() ||
+        existing().actor_uid == request.auth.uid
+      );
+
+      allow list: if isBootstrapSuperAdmin() || (
+        isSignedIn() && resource.data.actor_uid == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(audit_id) &&
+        isValidAuditLog(incoming()) &&
+        incoming().actor_uid == request.auth.uid;
+
+      // Immutable: audit logs can never be edited or deleted from clients
+      allow update, delete: if false;
+    }
+  }
+}

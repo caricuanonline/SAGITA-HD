@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated SAGITA clinical staff or patient account with 2-floor topology RBAC and optional legacy PJ flag.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "email": { "type": "string", "format": "email", "description": "Verified account email." },
+        "display_name": { "type": "string", "description": "Full display name." },
+        "role": {
+          "type": "string",
+          "enum": ["SUPER_ADMIN", "KARU", "PP", "PA", "DOKTER", "FARMASI", "PASIEN"]
+        },
+        "floor": {
+          "type": "string",
+          "enum": ["FLOOR_1", "FLOOR_2", "ALL"]
+        },
+        "team": {
+          "type": "string",
+          "enum": ["TIM_A", "TIM_B", "TIM_C", "TIM_D", "NONE"]
+        },
+        "active": { "type": "boolean" },
+        "manager_uids": { "type": "array", "description": "Bounded list of supervisor/admin UIDs authorized to list this profile." },
+        "legacy_pj_flag": { "type": "boolean", "description": "Optional backward-compatibility flag for legacy PJ role." },
+        "nip_or_mrn": { "type": "string", "description": "Optional staff NIP or patient MRN." },
+        "created_by_uid": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." },
+        "updated_at": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
+      },
+      "required": ["uid", "email", "display_name", "role", "floor", "team", "active", "manager_uids", "created_at", "updated_at"]
+    },
+    "PatientRecord": {
+      "title": "PatientRecord",
+      "description": "Hemodialysis patient master record assigned to Floor 1 (Tim A/B) or Floor 2 (Tim C/D) with BBK and fluid limit parameters.",
+      "type": "object",
+      "properties": {
+        "patient_uid": { "type": "string" },
+        "mrn": { "type": "string" },
+        "full_name": { "type": "string" },
+        "floor": { "type": "string", "enum": ["FLOOR_1", "FLOOR_2"] },
+        "team": { "type": "string", "enum": ["TIM_A", "TIM_B", "TIM_C", "TIM_D"] },
+        "schedule_type": { "type": "string", "enum": ["REGULER_2X", "REGULER_1X", "NON_REGULER"] },
+        "day_pair": {
+          "type": "string",
+          "enum": ["MON_THU", "TUE_FRI", "WED_SAT", "MON_ONLY", "TUE_ONLY", "WED_ONLY", "THU_ONLY", "FRI_ONLY", "SAT_ONLY", "ON_CALL"]
+        },
+        "bbk_kg": { "type": "number" },
+        "idwg_max_percent": { "type": "number" },
+        "residual_urine_ml": { "type": "integer" },
+        "clinical_adjustment_ml": { "type": "integer" },
+        "owner_uid": { "type": "string" },
+        "care_team_uids": { "type": "array" },
+        "active": { "type": "boolean" },
+        "linked_user_uid": { "type": "string" },
+        "primary_pp_uid": { "type": "string" },
+        "notes": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patient_uid", "mrn", "full_name", "floor", "team", "schedule_type", "day_pair", "bbk_kg", "idwg_max_percent", "residual_urine_ml", "clinical_adjustment_ml", "owner_uid", "care_team_uids", "active", "created_at", "updated_at"]
+    },
+    "DialysisSchedule": {
+      "title": "DialysisSchedule",
+      "description": "Patient hemodialysis schedule supporting REGULER_2X (3/4 day intervals), REGULER_1X (7 days), and NON_REGULER (KARU on-call, 7 days).",
+      "type": "object",
+      "properties": {
+        "patient_uid": { "type": "string" },
+        "schedule_type": { "type": "string", "enum": ["REGULER_2X", "REGULER_1X", "NON_REGULER"] },
+        "day_pair": {
+          "type": "string",
+          "enum": ["MON_THU", "TUE_FRI", "WED_SAT", "MON_ONLY", "TUE_ONLY", "WED_ONLY", "THU_ONLY", "FRI_ONLY", "SAT_ONLY", "ON_CALL"]
+        },
+        "floor": { "type": "string", "enum": ["FLOOR_1", "FLOOR_2"] },
+        "team": { "type": "string", "enum": ["TIM_A", "TIM_B", "TIM_C", "TIM_D"] },
+        "shift_label": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "CALLED_BY_KARU", "COMPLETED", "CANCELLED"] },
+        "idempotency_key": { "type": "string" },
+        "created_by_uid": { "type": "string" },
+        "care_team_uids": { "type": "array" },
+        "karu_call_note": { "type": "string" },
+        "scheduled_date_wib": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patient_uid", "schedule_type", "day_pair", "floor", "team", "shift_label", "status", "idempotency_key", "created_by_uid", "care_team_uids", "created_at", "updated_at"]
+    },
+    "FluidLog": {
+      "title": "FluidLog",
+      "description": "Idempotent fluid intake entry stamped in WIB (Asia/Jakarta) synced in real time across patient and clinical dashboards.",
+      "type": "object",
+      "properties": {
+        "patient_uid": { "type": "string" },
+        "volume_ml": { "type": "integer" },
+        "intake_type": { "type": "string", "enum": ["WATER", "SOUP", "TEA_COFFEE", "FRUIT_JUICE", "IV_MED", "OTHER"] },
+        "log_date_wib": { "type": "string" },
+        "recorded_at_wib": { "type": "string" },
+        "idempotency_key": { "type": "string" },
+        "created_by_uid": { "type": "string" },
+        "created_by_role": { "type": "string", "enum": ["SUPER_ADMIN", "KARU", "PP", "PA", "DOKTER", "FARMASI", "PASIEN"] },
+        "care_team_uids": { "type": "array" },
+        "note": { "type": "string" },
+        "verified_by_uid": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patient_uid", "volume_ml", "intake_type", "log_date_wib", "recorded_at_wib", "idempotency_key", "created_by_uid", "created_by_role", "care_team_uids", "created_at", "updated_at"]
+    },
+    "BbkValidation": {
+      "title": "BbkValidation",
+      "description": "Dry weight (Berat Badan Kering / BBK) proposal and clinical validation workflow.",
+      "type": "object",
+      "properties": {
+        "patient_uid": { "type": "string" },
+        "proposed_bbk_kg": { "type": "number" },
+        "pre_hd_weight_kg": { "type": "number" },
+        "post_hd_weight_kg": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "VALIDATED", "REJECTED"] },
+        "recorded_at_wib": { "type": "string" },
+        "idempotency_key": { "type": "string" },
+        "created_by_uid": { "type": "string" },
+        "care_team_uids": { "type": "array" },
+        "validated_by_uid": { "type": "string" },
+        "validated_by_role": { "type": "string" },
+        "clinical_note": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patient_uid", "proposed_bbk_kg", "pre_hd_weight_kg", "post_hd_weight_kg", "status", "recorded_at_wib", "idempotency_key", "created_by_uid", "care_team_uids", "created_at", "updated_at"]
+    },
+    "ClinicalOrder": {
+      "title": "ClinicalOrder",
+      "description": "Interdisciplinary clinical order from Doctor with Pharmacy verification and Nursing execution.",
+      "type": "object",
+      "properties": {
+        "patient_uid": { "type": "string" },
+        "category": { "type": "string", "enum": ["FLUID_TARGET", "MEDICATION", "DIALYSIS_RX", "NUTRITION"] },
+        "title": { "type": "string" },
+        "instruction": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PHARMACY_VERIFIED", "COMPLETED", "CANCELLED"] },
+        "recorded_at_wib": { "type": "string" },
+        "idempotency_key": { "type": "string" },
+        "created_by_uid": { "type": "string" },
+        "created_by_role": { "type": "string", "enum": ["SUPER_ADMIN", "KARU", "PP", "PA", "DOKTER", "FARMASI"] },
+        "care_team_uids": { "type": "array" },
+        "target_idwg_percent": { "type": "number" },
+        "pharmacy_verified_by_uid": { "type": "string" },
+        "pharmacy_note": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patient_uid", "category", "title", "instruction", "status", "recorded_at_wib", "idempotency_key", "created_by_uid", "created_by_role", "care_team_uids", "created_at", "updated_at"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit trail for destructive, administrative, and sensitive clinical actions.",
+      "type": "object",
+      "properties": {
+        "actor_uid": { "type": "string" },
+        "actor_role": { "type": "string", "enum": ["SUPER_ADMIN", "KARU", "PP", "PA", "DOKTER", "FARMASI", "PASIEN"] },
+        "action": { "type": "string" },
+        "target_collection": { "type": "string", "enum": ["users", "patients", "schedules", "fluid_logs", "bbk_validations", "clinical_orders"] },
+        "target_doc_id": { "type": "string" },
+        "summary": { "type": "string" },
+        "timestamp_wib": { "type": "string" },
+        "idempotency_key": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actor_uid", "actor_role", "action", "target_collection", "target_doc_id", "summary", "timestamp_wib", "idempotency_key", "created_at"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Canonical user accounts and RBAC metadata."
+    },
+    "/patients/{patient_uid}": {
+      "schema": { "$ref": "#/entities/PatientRecord" },
+      "description": "Canonical hemodialysis patient records with floor/team topology."
+    },
+    "/schedules/{schedule_id}": {
+      "schema": { "$ref": "#/entities/DialysisSchedule" },
+      "description": "Canonical hemodialysis schedules (REGULER_2X, REGULER_1X, NON_REGULER)."
+    },
+    "/fluid_logs/{log_id}": {
+      "schema": { "$ref": "#/entities/FluidLog" },
+      "description": "Canonical real-time fluid intake logs with WIB timestamp and idempotency_key."
+    },
+    "/bbk_validations/{validation_id}": {
+      "schema": { "$ref": "#/entities/BbkValidation" },
+      "description": "Canonical BBK dry-weight validation records."
+    },
+    "/clinical_orders/{order_id}": {
+      "schema": { "$ref": "#/entities/ClinicalOrder" },
+      "description": "Canonical interdisciplinary clinical orders."
+    },
+    "/audit_logs/{audit_id}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Canonical immutable audit logs for destructive and administrative actions."
+    }
+  }
+}

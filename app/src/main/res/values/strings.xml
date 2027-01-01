@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">SAGITA</string>
+    <string name="sagita_full_title">Smart Application for Guiding Intake Therapy Adherence</string>
+    <string name="sagita_version_tag">V3.1</string>
+    <string name="sagita_copyright">Copyright @ Eric Rahman Januar, S.Kep., Ners</string>
+    <string name="login_google_cta">Masuk dengan Akun Google</string>
+    <string name="login_subtitle">Pemantauan terapi cairan hemodialisis real-time lintas 2 lantai &amp; 7 peran klinis.</string>
+    <string name="nav_dashboard">Beranda</string>
+    <string name="nav_fluid">Cairan</string>
+    <string name="nav_clinical">Klinis</string>
+    <string name="nav_unit">Unit &amp; Admin</string>
+    <string name="action_sign_out">Keluar</string>
+    <string name="cd_sagita_logo">Logo klinis SAGITA</string>
+    <string name="cd_clinical_hero">Ilustrasi arsitektur klinis SAGITA</string>
+    <string name="cd_fluid_ring">Indikator lingkaran progres cairan harian</string>
+</resources>
